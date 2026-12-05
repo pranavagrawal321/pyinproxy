@@ -5,13 +5,13 @@ A Python library to fetch free public proxies from multiple online sources, with
 ## Installation
 
 ```bash
-pip install inproxy
+python -m pip install pyinproxy
 ```
 
 ## Quick Start
 
 ```python
-from inproxy import InProxy
+from pyinproxy import InProxy
 
 proxy = InProxy()
 
@@ -26,7 +26,7 @@ for item in proxies:
 You can filter proxies using location, network, anonymity, and latency attributes.
 
 ```python
-from inproxy import InProxy
+from pyinproxy import InProxy
 
 proxy = InProxy()
 
@@ -71,7 +71,7 @@ By default, `inproxy` uses all configured sources.
 You can specify individual sources using their names:
 
 ```python
-from inproxy import InProxy
+from pyinproxy import InProxy
 
 proxy = InProxy()
 
@@ -93,12 +93,13 @@ proxies = proxy.fetch(
 )
 ```
 
-## Working with Proxy Objects
+## Working with Proxy Results
 
-Each result is a structured `Proxy` object.
+When `count=1`, `fetch` returns the proxy URL as a string if a proxy is found. For
+other counts, it returns a list of structured results with proxy details and metadata.
 
 ```python
-from inproxy import InProxy
+from pyinproxy import InProxy
 
 proxy = InProxy()
 proxies = proxy.fetch(count=5)
@@ -142,15 +143,13 @@ Each dictionary includes the proxy fields and the formatted `proxy` URL.
 ## Using Proxies with Requests
 
 ```python
-import requests
-from inproxy import InProxy
+from curl_cffi import requests
+from pyinproxy import InProxy
 
 proxy = InProxy()
-proxies = proxy.fetch(count=1)
+proxy_url = proxy.fetch(count=1)
 
-if proxies:
-    proxy_url = proxies[0].proxy
-
+if proxy_url:
     response = requests.get(
         "https://httpbin.org/ip",
         proxies={
@@ -168,7 +167,7 @@ if proxies:
 You can configure the number of concurrent source workers and the timeout used for source requests:
 
 ```python
-from inproxy import InProxy
+from pyinproxy import InProxy
 
 proxy = InProxy(
     source_workers=20,
@@ -188,7 +187,7 @@ proxies = proxy.fetch(count=10)
 - Proxies are collected from public third-party sources.
 - Proxy availability and response times can change at any moment.
 - Not every source provides complete proxy metadata.
-- A requested number of proxies is a target, not a guarantee. The returned list may contain fewer results.
+- A requested number of proxies is a target, not a guarantee. Results may contain fewer proxies than requested; a `count=1` request returns an empty list if none are found.
 - Public proxies are unreliable and should not be used for sensitive information or credentials.
 
 ## Requirements

@@ -396,7 +396,7 @@ PROXY_CONFIG = {
                     },
                     "EXTRACT": {
                         "TYPE": "REGEX",
-                        "PATTERN": r'document\.write\([^+]*\+\s*((?:\([^()]*\)\s*\+\s*)*\([^()]*\))',
+                        "PATTERN": r"document\.write\([^+]*\+\s*((?:\([^()]*\)\s*\+\s*)*\([^()]*\))",
                         "GROUP": 1,
                     },
                     "TRANSFORM": {
@@ -816,10 +816,7 @@ PROXY_CONFIG = {
     },
     "my_proxy": {
         "URL": [
-            *[
-                f"https://www.my-proxy.com/free-proxy-list-{i}.html"
-                for i in range(1, 11)
-            ],
+            *[f"https://www.my-proxy.com/free-proxy-list-{i}.html" for i in range(1, 11)],
             "https://www.my-proxy.com/free-elite-proxy.html",
             "https://www.my-proxy.com/free-anonymous-proxy.html",
             "https://www.my-proxy.com/free-transparent-proxy.html",

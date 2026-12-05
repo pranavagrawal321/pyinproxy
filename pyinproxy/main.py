@@ -1,76 +1,29 @@
-import ast
-import base64
-import json
-import operator
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from copy import deepcopy
-from dataclasses import asdict, dataclass
+import ast
+import json
+import base64
+import logging
+import operator
+import pandas as pd
+from lxml import html
 from io import StringIO
+from copy import deepcopy
+from .models import Proxy
+from curl_cffi import requests
+from functools import lru_cache
+from .config import PROXY_CONFIG
 from threading import Event, Lock
 from urllib.parse import urlsplit
-
-import pandas as pd
-from curl_cffi import requests
 from fake_useragent import UserAgent
-from lxml import html
+from .exceptions import InvalidDataTypeException
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-try:
-    from config import PROXY_CONFIG
-    from exceptions import InvalidDataTypeException, NoProxyFoundException
-except ImportError:
-    from .config import PROXY_CONFIG
-    from .exceptions import InvalidDataTypeException
-
-ua = UserAgent()
+logger = logging.getLogger(__name__)
 
 
-@dataclass
-class Proxy:
-    ip: str
-    port: int | None = None
-    protocol: str = "http"
-    country: str | None = None
-    country_code: str | None = None
-    state: str | None = None
-    state_code: str | None = None
-    city: str | None = None
-    region: str | None = None
-    continent: str | None = None
-    timezone: str | None = None
-    isp: str | None = None
-    organization: str | None = None
-    asn: int | None = None
-    anonymity: str | None = None
-    latency: float | None = None
-    source: str | None = None
-    continent_code: str | None = None
-    pincode: str | None = None
-    google: bool | None = None
-
-    @property
-    def proxy(self):
-        protocol = (self.protocol or "http").lower()
-        ip = str(self.ip).strip()
-
-        if ":" in ip and not ip.startswith("["):
-            ip = f"[{ip}]"
-
-        if self.port is None:
-            return f"{protocol}://{ip}"
-
-        return f"{protocol}://{ip}:{self.port}"
-
-    def __str__(self):
-        return self.proxy
-
-    def __repr__(self):
-        return self.proxy
-
-    def to_dict(self):
-        data = asdict(self)
-        data["proxy"] = self.proxy
-        return data
+@lru_cache(maxsize=1)
+def _get_user_agent():
+    return UserAgent()
 
 
 class InProxy:
@@ -95,7 +48,7 @@ class InProxy:
         ast.Invert: operator.invert,
     }
 
-    def __init__(self, source_workers=20, source_timeout=3):
+    def __init__(self, source_workers: int = 20, source_timeout: float = 3) -> None:
         self._proxy_config = deepcopy(PROXY_CONFIG)
         self._source_workers = source_workers
         self.source_timeout = source_timeout
@@ -121,11 +74,10 @@ class InProxy:
 
         if unknown:
             raise InvalidDataTypeException(
-                f"Unknown sources: {unknown}\n"
-                f"Available sources: {list(self._proxy_config.keys())}"
+                f"Unknown sources: {unknown}\nAvailable sources: {list(self._proxy_config.keys())}"
             )
 
-    def make_request(
+    def _make_request(
         self,
         session,
         method,
@@ -160,7 +112,7 @@ class InProxy:
         except requests.RequestsError:
             return None
 
-    def fetch_data(self, session, url, site_config):
+    def _fetch_data(self, session, url, site_config):
         method = site_config.get("METHOD", "GET").upper()
         headers = deepcopy(site_config.get("HEADERS", {}))
         params = deepcopy(site_config.get("PARAMS", {}))
@@ -168,9 +120,9 @@ class InProxy:
         timeout = deepcopy(site_config.get("TIMEOUT", self.source_timeout))
 
         if not any(key.lower() == "user-agent" for key in headers):
-            headers["User-Agent"] = ua.chrome
+            headers["User-Agent"] = _get_user_agent().chrome
 
-        response = self.make_request(
+        response = self._make_request(
             session=session,
             method=method,
             url=url,
@@ -193,12 +145,12 @@ class InProxy:
 
         return response.text
 
-    def extract_path(self, data, path):
+    def _extract_path(self, data, path):
         if path is None or path == "":
             return data
 
         if isinstance(path, dict):
-            return self.extract_field(data, path)
+            return self._extract_field(data, path)
 
         if isinstance(path, (list, tuple)):
             path = ",".join(map(str, path))
@@ -305,14 +257,10 @@ class InProxy:
                 raise InvalidDataTypeException("Invalid expression value")
 
             if isinstance(node, ast.Name):
-                if node.id in variables and isinstance(
-                    variables[node.id], (int, float)
-                ):
+                if node.id in variables and isinstance(variables[node.id], (int, float)):
                     return variables[node.id]
 
-                raise InvalidDataTypeException(
-                    f"Unknown expression variable: {node.id}"
-                )
+                raise InvalidDataTypeException(f"Unknown expression variable: {node.id}")
 
             if isinstance(node, ast.BinOp):
                 operation = self._OPERATORS.get(type(node.op))
@@ -371,7 +319,7 @@ class InProxy:
 
     def _get_source_value(self, data, config):
         if not isinstance(config, dict):
-            return self.extract_path(data, config)
+            return self._extract_path(data, config)
 
         source = config.get("SOURCE")
 
@@ -384,12 +332,12 @@ class InProxy:
                     config.get("TEXT") == "YES",
                 )
 
-            return self.extract_path(data, config)
+            return self._extract_path(data, config)
 
         source_type = str(source.get("TYPE", "")).upper()
 
         if source_type == "KEY":
-            value = self.extract_path(data, source.get("KEY"))
+            value = self._extract_path(data, source.get("KEY"))
 
         elif source_type == "COLUMN":
             index = source.get("INDEX", 0)
@@ -405,9 +353,7 @@ class InProxy:
                 value = None
 
         elif source_type == "XPATH":
-            value = self._xpath_value(
-                data, source.get("XPATH"), source.get("INDEX", 0), True
-            )
+            value = self._xpath_value(data, source.get("XPATH"), source.get("INDEX", 0), True)
 
         else:
             value = None
@@ -463,9 +409,9 @@ class InProxy:
 
         return value
 
-    def extract_field(self, data, field_config, site_config=None):
+    def _extract_field(self, data, field_config, site_config=None):
         if not isinstance(field_config, dict):
-            return self.extract_path(data, field_config)
+            return self._extract_path(data, field_config)
 
         value = self._get_source_value(data, field_config)
 
@@ -520,9 +466,7 @@ class InProxy:
 
             for name, expression in pending:
                 expression = expression.strip()
-                expression = re.sub(
-                    r"\bparseInt\s*\(\s*([^()]+)\s*\)", r"(\1)", expression
-                )
+                expression = re.sub(r"\bparseInt\s*\(\s*([^()]+)\s*\)", r"(\1)", expression)
 
                 try:
                     variables[name] = self._safe_eval(expression, variables)
@@ -590,7 +534,7 @@ class InProxy:
         nested_html = rule.get("RULE_HTML")
 
         if nested_html:
-            html_data = self.extract_path(formatted, rule.get("PARENT"))
+            html_data = self._extract_path(formatted, rule.get("PARENT"))
 
             if isinstance(html_data, str):
                 nested_config = {
@@ -617,9 +561,7 @@ class InProxy:
             script_data = self._parse_script(data, script_config, site_config)
 
             if str(script_config.get("TYPE", "")).upper() == "JSON":
-                site_config["FORMATTED_DATA"] = (
-                    script_data if isinstance(script_data, list) else []
-                )
+                site_config["FORMATTED_DATA"] = script_data if isinstance(script_data, list) else []
                 return
 
         if rule.get("REGEX"):
@@ -674,7 +616,7 @@ class InProxy:
                 item = {}
 
                 for key, field_config in rule.get("FIELD_KEYS", {}).items():
-                    item[key] = self.extract_field(
+                    item[key] = self._extract_field(
                         row,
                         field_config,
                         site_config,
@@ -686,7 +628,7 @@ class InProxy:
 
         except (ValueError, TypeError, KeyError) as e:
             site_config["FORMATTED_DATA"] = []
-            print(f"HTML parsing failed: {e}")
+            logger.warning("HTML parsing failed: %s", e)
 
     def _parse_html_pandas(self, site_config):
         data = site_config.get("DATA", "")
@@ -729,7 +671,7 @@ class InProxy:
             item.strip() for item in data.split(separator) if item.strip()
         ]
 
-    def process_rules(self, site_config):
+    def _process_rules(self, site_config):
         for key in list(site_config):
             if not key.startswith("RULE_"):
                 continue
@@ -813,7 +755,7 @@ class InProxy:
 
         return {"ip": ip, "port": port}
 
-    def create_ip_object(self, ip_data, extraction_keys, site_config=None):
+    def _create_ip_object(self, ip_data, extraction_keys, site_config=None):
         if not isinstance(ip_data, dict):
             raise InvalidDataTypeException("Invalid proxy data")
 
@@ -842,13 +784,13 @@ class InProxy:
                     break
 
                 if isinstance(current, (list, tuple)):
-                    list_path = ",".join(keys[:index + 1])
+                    list_path = ",".join(keys[: index + 1])
                     break
 
             if list_path:
                 break
 
-        records = self.extract_path(ip_data, list_path) if list_path else [ip_data]
+        records = self._extract_path(ip_data, list_path) if list_path else [ip_data]
 
         if isinstance(records, dict):
             records = [records]
@@ -869,14 +811,14 @@ class InProxy:
                     prefix = list_path + ","
 
                     if field_config.startswith(prefix):
-                        field_config = field_config[len(prefix):]
+                        field_config = field_config[len(prefix) :]
                         source_data = record
                     else:
                         source_data = ip_data
                 else:
                     source_data = record if not list_path else ip_data
 
-                value = self.extract_field(source_data, field_config, site_config)
+                value = self._extract_field(source_data, field_config, site_config)
 
                 if value is not None and value != "":
                     proxy_data[field] = value
@@ -983,7 +925,7 @@ class InProxy:
         parent = extraction_keys.get("PARENT")
 
         if parent:
-            data = self.extract_path(data, parent)
+            data = self._extract_path(data, parent)
 
         if isinstance(data, dict):
             data = [data]
@@ -999,7 +941,7 @@ class InProxy:
                 continue
 
             try:
-                proxy = self.create_ip_object(item, extraction_keys, site_config)
+                proxy = self._create_ip_object(item, extraction_keys, site_config)
                 self._collect_proxy(proxy)
             except (TypeError, ValueError, InvalidDataTypeException):
                 continue
@@ -1054,9 +996,7 @@ class InProxy:
 
             if match:
                 proxy_data = {
-                    key: value
-                    for key, value in match.groupdict().items()
-                    if value is not None
+                    key: value for key, value in match.groupdict().items() if value is not None
                 }
 
                 if not proxy_data.get("ip") or not proxy_data.get("port"):
@@ -1066,9 +1006,7 @@ class InProxy:
                             "port": match.group(2),
                         }
                     else:
-                        proxy_data = self._normalize_proxy_address(
-                            match.group(0).strip()
-                        )
+                        proxy_data = self._normalize_proxy_address(match.group(0).strip())
 
             else:
                 proxy_data = self._normalize_proxy_address(item)
@@ -1079,7 +1017,7 @@ class InProxy:
             proxy_data.setdefault("protocol", protocol)
 
             try:
-                proxy = self.create_ip_object(
+                proxy = self._create_ip_object(
                     proxy_data,
                     object_config,
                 )
@@ -1089,7 +1027,7 @@ class InProxy:
             except (TypeError, ValueError, InvalidDataTypeException):
                 continue
 
-    def extract_keys(self, site_config):
+    def _extract_keys(self, site_config):
         source = site_config.get("SOURCE")
         formatted_data = site_config.get("FORMATTED_DATA")
 
@@ -1117,9 +1055,7 @@ class InProxy:
 
         elif rule_type == "RULE_HTML" and extraction_keys.get("REGEX"):
             normalized_keys = {
-                "FIELD_KEYS": {
-                    key: key for key in extraction_keys.get("FIELD_KEYS", {})
-                }
+                "FIELD_KEYS": {key: key for key in extraction_keys.get("FIELD_KEYS", {})}
             }
 
             self._extract_proxies(
@@ -1135,9 +1071,7 @@ class InProxy:
             and not extraction_keys.get("SCRIPT")
         ):
             normalized_keys = {
-                "FIELD_KEYS": {
-                    key: key for key in extraction_keys.get("FIELD_KEYS", {})
-                }
+                "FIELD_KEYS": {key: key for key in extraction_keys.get("FIELD_KEYS", {})}
             }
 
             self._extract_proxies(
@@ -1196,9 +1130,7 @@ class InProxy:
                     return False
 
             elif isinstance(expected, (list, tuple, set)):
-                if not any(
-                    str(value).lower() == str(actual).lower() for value in expected
-                ):
+                if not any(str(value).lower() == str(actual).lower() for value in expected):
                     return False
 
         asn = self.filters.get("asn")
@@ -1220,11 +1152,11 @@ class InProxy:
 
         return True
 
-    def format_data(self, site_config):
-        self.process_rules(site_config)
-        self.extract_keys(site_config)
+    def _format_data(self, site_config):
+        self._process_rules(site_config)
+        self._extract_keys(site_config)
 
-    def process_site(self, site, url, site_config):
+    def _process_site(self, site, url, site_config):
         if self.stop_event.is_set():
             return
 
@@ -1236,37 +1168,35 @@ class InProxy:
             if isinstance(site_config.get("RULE_TXT"), dict):
                 site_config["RULE_TXT"]["SOURCE_URL"] = url
 
-            data = self.fetch_data(session, url, site_config)
+            data = self._fetch_data(session, url, site_config)
 
             if not data or self.stop_event.is_set():
                 return
 
             site_config["DATA"] = data
-            self.format_data(site_config)
+            self._format_data(site_config)
 
         finally:
             session.close()
 
     def _start_source(self, job):
-        import traceback
-
         site, url, site_config = job
 
         try:
-            self.process_site(site, url, site_config)
+            self._process_site(site, url, site_config)
 
         except KeyboardInterrupt:
             raise
 
         except Exception as e:
-            print(
-                f"Worker error | source={site} | "
-                f"url={url} | error={type(e).__name__}: {e}"
+            logger.exception(
+                "Worker error | source=%s | url=%s | error=%s",
+                site,
+                url,
+                e,
             )
 
-            traceback.print_exc()
-
-    def format_config(self, site_config):
+    def _format_config(self, site_config):
         site_config = deepcopy(site_config)
 
         for key, value in site_config.items():
@@ -1283,11 +1213,7 @@ class InProxy:
                 for field_config in value.get("FIELD_KEYS", {}).values():
                     if isinstance(field_config, dict):
                         field_config.update(
-                            {
-                                k: v
-                                for k, v in parent_config.items()
-                                if k not in field_config
-                            }
+                            {k: v for k, v in parent_config.items() if k not in field_config}
                         )
 
         return site_config
@@ -1303,7 +1229,7 @@ class InProxy:
                 urls = [urls]
 
             for url in urls:
-                jobs.append((site, url, self.format_config(site_config)))
+                jobs.append((site, url, self._format_config(site_config)))
 
         if not jobs:
             return
@@ -1318,7 +1244,7 @@ class InProxy:
                     future.result()
 
                 except Exception as e:
-                    print(f"Worker error: {type(e).__name__}: {e}")
+                    logger.exception("Worker error: %s", e)
 
                 if self.stop_event.is_set():
                     for pending in futures:
@@ -1348,7 +1274,7 @@ class InProxy:
     def fetch(
         self,
         count: int = 1,
-        sites: str | list | None = None,
+        sites: str | list[str] | None = None,
         country: str | None = None,
         country_code: str | None = None,
         state: str | None = None,
@@ -1364,7 +1290,7 @@ class InProxy:
         min_latency: float | None = None,
         max_latency: float | None = None,
         google: bool | None = None,
-    ):
+    ) -> str | list[Proxy]:
         if not isinstance(count, int) or isinstance(count, bool):
             raise InvalidDataTypeException("Count must be an integer")
 
@@ -1403,4 +1329,9 @@ class InProxy:
 
         self._start_source_worker(sites)
 
-        return list(self.output.values())
+        proxies = list(self.output.values())
+
+        if count == 1 and proxies:
+            return proxies[0].proxy
+
+        return proxies

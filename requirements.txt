@@ -2,6 +2,6 @@ curl_cffi
 requests[socks]
 lxml
 pandas
-fake_useragent
+fake-useragent
 html5lib
 bs4
