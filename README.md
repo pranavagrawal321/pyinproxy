@@ -23,7 +23,7 @@ for item in proxies:
 
 ## Filtering Proxies
 
-You can filter proxies using location, network, anonymity, and latency attributes.
+You can filter proxies using protocol, location, network, anonymity, and latency attributes.
 
 ```python
 from pyinproxy import InProxy
@@ -35,6 +35,7 @@ proxies = proxy.fetch(
     country="India",
     country_code="IN",
     anonymity="elite",
+    protocol=["socks", "http"],
 )
 
 for item in proxies:
@@ -57,6 +58,7 @@ Available filters:
 | `timezone` | Filter by timezone |
 | `isp` | Filter by ISP |
 | `organization` | Filter by organization |
+| `protocol` | Filter by proxy protocol; accepts a string or list, and `socks` matches all SOCKS variants |
 | `asn` | Filter by ASN |
 | `anonymity` | Filter by anonymity level |
 | `min_latency` | Minimum latency |
@@ -125,6 +127,8 @@ http://192.168.1.10:8080
 ```
 
 The protocol and port are taken from the proxy data.
+`Proxy.protocol` can be a string or a list of protocols. When it is a list, `.proxy` uses the first
+protocol as the URL scheme, while `.protocol` and `to_dict()` retain the full list.
 
 ### Convert to Dictionary
 
@@ -164,7 +168,8 @@ if proxy_url:
 
 ## Configuration
 
-You can configure the number of concurrent source workers and the timeout used for source requests:
+You can configure concurrent source workers, the timeout used for source requests, and how long
+recently collected proxy URLs are skipped:
 
 ```python
 from pyinproxy import InProxy
@@ -172,6 +177,7 @@ from pyinproxy import InProxy
 proxy = InProxy(
     source_workers=20,
     source_timeout=5,
+    proxy_cache_ttl=600,
 )
 
 proxies = proxy.fetch(count=10)
@@ -181,6 +187,9 @@ proxies = proxy.fetch(count=10)
 |---|---:|---|
 | `source_workers` | `20` | Maximum number of concurrent source workers |
 | `source_timeout` | `3` | Timeout in seconds for source requests |
+| `proxy_cache_ttl` | `600` | Seconds to keep recently collected proxy URLs from being returned again by the same `InProxy` instance |
+
+Set `proxy_cache_ttl` to `0` or a negative value to disable recent-proxy filtering. The cache is in memory and is not shared between `InProxy` instances.
 
 ## Important Notes
 

@@ -19,6 +19,23 @@ class ProxyTests(unittest.TestCase):
 
         self.assertEqual(proxy.proxy, "socks5://[2001:db8::1]:1080")
 
+    def test_formats_proxy_with_protocol_list_using_first_protocol(self):
+        proxy = Proxy(ip="192.0.2.1", port=8080, protocol=["HTTP", "socks5"])
+
+        self.assertEqual(proxy.proxy, "http://192.0.2.1:8080")
+        self.assertEqual(proxy.protocol, ["HTTP", "socks5"])
+        self.assertEqual(proxy.to_dict()["protocol"], ["HTTP", "socks5"])
+
+    def test_extracts_all_valid_protocols_from_source_data(self):
+        client = pyinproxy.InProxy()
+
+        proxy = client._create_ip_object(
+            {"ip": "192.0.2.1", "port": 8080, "protocol": ["HTTP", "socks5"]},
+            {"FIELD_KEYS": {"ip": "ip", "port": "port", "protocol": "protocol"}},
+        )
+
+        self.assertEqual(proxy.protocol, ["http", "socks5"])
+
     def test_formats_proxy_without_port(self):
         proxy = Proxy(ip="192.0.2.1")
 
@@ -101,6 +118,87 @@ class ProxyTests(unittest.TestCase):
             result = client.fetch(count=2, sites=[])
 
         self.assertEqual(result, proxies)
+
+    def test_fetch_filters_by_single_protocol_string(self):
+        client = pyinproxy.InProxy()
+        proxies = [
+            Proxy(ip="192.0.2.1", port=8080, protocol="http"),
+            Proxy(ip="192.0.2.2", port=8080, protocol="https"),
+        ]
+
+        with patch.object(
+            client,
+            "_start_source_worker",
+            side_effect=lambda sites: [client._collect_proxy(proxy) for proxy in proxies],
+        ):
+            result = client.fetch(count=10, sites=[], protocol=" HTTPS ")
+
+        self.assertEqual(result, [proxies[1]])
+
+    def test_fetch_filters_by_protocol_list_and_socks_family(self):
+        client = pyinproxy.InProxy()
+        proxies = [
+            Proxy(ip="192.0.2.1", port=8080, protocol="http"),
+            Proxy(ip="192.0.2.2", port=1080, protocol="socks4"),
+            Proxy(ip="192.0.2.3", port=1080, protocol="socks5h"),
+            Proxy(ip="192.0.2.4", port=8080, protocol="https"),
+        ]
+
+        with patch.object(
+            client,
+            "_start_source_worker",
+            side_effect=lambda sites: [client._collect_proxy(proxy) for proxy in proxies],
+        ):
+            result = client.fetch(count=10, sites=[], protocol=["SOCKS", "http"])
+
+        self.assertEqual(result, proxies[:3])
+
+    def test_fetch_matches_any_protocol_from_proxy_protocol_list(self):
+        client = pyinproxy.InProxy()
+        proxy = Proxy(ip="192.0.2.1", port=8080, protocol=["http", "socks5"])
+
+        with patch.object(
+            client,
+            "_start_source_worker",
+            side_effect=lambda sites: client._collect_proxy(proxy),
+        ):
+            result = client.fetch(count=10, sites=[], protocol="socks")
+
+        self.assertEqual(result, [proxy])
+
+    def test_fetch_rejects_invalid_protocol_filter_types(self):
+        client = pyinproxy.InProxy()
+
+        with self.assertRaises(InvalidDataTypeException):
+            client.fetch(protocol=123)
+
+        with self.assertRaises(InvalidDataTypeException):
+            client.fetch(protocol=["http", 5])
+
+    def test_recent_proxy_is_skipped_until_cache_ttl_expires(self):
+        client = pyinproxy.InProxy(proxy_cache_ttl=10)
+        client.count = 2
+        proxy = Proxy(ip="192.0.2.1", port=8080)
+
+        with patch("pyinproxy.main.time.monotonic", return_value=100):
+            self.assertTrue(client._collect_proxy(proxy))
+            client.output.clear()
+            client.output_count = 0
+            self.assertFalse(client._collect_proxy(proxy))
+
+        with patch("pyinproxy.main.time.monotonic", return_value=110):
+            self.assertTrue(client._collect_proxy(proxy))
+
+    def test_non_positive_proxy_cache_ttl_disables_recent_proxy_filter(self):
+        client = pyinproxy.InProxy(proxy_cache_ttl=0)
+        client.count = 2
+        proxy = Proxy(ip="192.0.2.1", port=8080)
+
+        self.assertTrue(client._collect_proxy(proxy))
+        client.output.clear()
+        client.output_count = 0
+
+        self.assertTrue(client._collect_proxy(proxy))
 
     def test_fetch_with_count_one_returns_empty_list_when_no_proxy_is_found(self):
         client = pyinproxy.InProxy()

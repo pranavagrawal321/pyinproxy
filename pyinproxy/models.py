@@ -6,7 +6,7 @@ from typing import Any
 class Proxy:
     ip: str
     port: int | None = None
-    protocol: str = "http"
+    protocol: str | list[str] = "http"
     country: str | None = None
     country_code: str | None = None
     state: str | None = None
@@ -27,7 +27,12 @@ class Proxy:
 
     @property
     def proxy(self) -> str:
-        protocol = (self.protocol or "http").lower()
+        protocol = self.protocol or "http"
+
+        if isinstance(protocol, list):
+            protocol = protocol[0] if protocol else "http"
+
+        protocol = str(protocol).lower()
         ip = str(self.ip).strip()
 
         if ":" in ip and not ip.startswith("["):

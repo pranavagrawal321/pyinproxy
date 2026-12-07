@@ -1,6 +1,7 @@
 import re
 import ast
 import json
+import time
 import base64
 import logging
 import operator
@@ -48,10 +49,16 @@ class InProxy:
         ast.Invert: operator.invert,
     }
 
-    def __init__(self, source_workers: int = 20, source_timeout: float = 3) -> None:
+    def __init__(
+        self,
+        source_workers: int = 20,
+        source_timeout: float = 3,
+        proxy_cache_ttl: float = 600,
+    ) -> None:
         self._proxy_config = deepcopy(PROXY_CONFIG)
         self._source_workers = source_workers
         self.source_timeout = source_timeout
+        self.proxy_cache_ttl = proxy_cache_ttl
         self.output = {}
         self.output_count = 0
         self.set_lock = Lock()
@@ -59,6 +66,33 @@ class InProxy:
         self.stop_event = Event()
         self.count = 0
         self.filters = {}
+        self.recent_proxies = {}
+        self.recent_proxies_lock = Lock()
+
+    def _is_recent_proxy(self, proxy):
+        if self.proxy_cache_ttl <= 0:
+            return False
+
+        current_time = time.monotonic()
+
+        with self.recent_proxies_lock:
+            expired = [
+                address
+                for address, timestamp in self.recent_proxies.items()
+                if current_time - timestamp >= self.proxy_cache_ttl
+            ]
+
+            for address in expired:
+                self.recent_proxies.pop(address, None)
+
+            return proxy.proxy in self.recent_proxies
+
+    def _mark_proxy_used(self, proxy):
+        if self.proxy_cache_ttl <= 0:
+            return
+
+        with self.recent_proxies_lock:
+            self.recent_proxies[proxy.proxy] = time.monotonic()
 
     def _normalize_sites(self, sites):
         if isinstance(sites, str):
@@ -76,6 +110,22 @@ class InProxy:
             raise InvalidDataTypeException(
                 f"Unknown sources: {unknown}\nAvailable sources: {list(self._proxy_config.keys())}"
             )
+
+    def _normalize_protocols(self, protocol):
+        if protocol is None:
+            return None
+
+        if isinstance(protocol, str):
+            protocols = [protocol]
+        elif isinstance(protocol, list):
+            protocols = protocol
+        else:
+            raise InvalidDataTypeException("Protocol must be a string or a list of strings")
+
+        if not all(isinstance(value, str) for value in protocols):
+            raise InvalidDataTypeException("Protocol values must be strings")
+
+        return [value.strip().lower() for value in protocols if value.strip()]
 
     def _make_request(
         self,
@@ -863,21 +913,39 @@ class InProxy:
                 protocol = proxy_data["protocol"]
 
                 if isinstance(protocol, (list, tuple)):
-                    protocol = protocol[0] if protocol else None
+                    valid_protocols = {
+                        "http",
+                        "https",
+                        "socks4",
+                        "socks5",
+                        "socks4a",
+                        "socks5h",
+                    }
+                    protocols = [
+                        value.strip().lower()
+                        for value in protocol
+                        if isinstance(value, str) and value.strip().lower() in valid_protocols
+                    ]
 
-                protocol = str(protocol).strip().lower() if protocol is not None else None
+                    if protocols:
+                        proxy_data["protocol"] = protocols
+                    else:
+                        proxy_data.pop("protocol", None)
 
-                if protocol not in {
-                    "http",
-                    "https",
-                    "socks4",
-                    "socks5",
-                    "socks4a",
-                    "socks5h",
-                }:
-                    proxy_data.pop("protocol", None)
                 else:
-                    proxy_data["protocol"] = protocol
+                    protocol = str(protocol).strip().lower() if protocol is not None else None
+
+                    if protocol not in {
+                        "http",
+                        "https",
+                        "socks4",
+                        "socks5",
+                        "socks4a",
+                        "socks5h",
+                    }:
+                        proxy_data.pop("protocol", None)
+                    else:
+                        proxy_data["protocol"] = protocol
 
             try:
                 proxies.append(Proxy(**proxy_data))
@@ -906,12 +974,16 @@ class InProxy:
             if proxy.proxy in self.output:
                 return False
 
+            if self._is_recent_proxy(proxy):
+                return False
+
             if self.output_count >= self.count:
                 self.stop_event.set()
                 return False
 
             self.output[proxy.proxy] = proxy
             self.output_count += 1
+            self._mark_proxy_used(proxy)
 
             if self.output_count >= self.count:
                 self.stop_event.set()
@@ -1133,6 +1205,30 @@ class InProxy:
                 if not any(str(value).lower() == str(actual).lower() for value in expected):
                     return False
 
+        protocols = self.filters.get("protocol")
+
+        if protocols is not None:
+            actual_protocol = proxy.protocol or "http"
+
+            if isinstance(actual_protocol, str):
+                actual_protocols = [actual_protocol.strip().lower()]
+            else:
+                actual_protocols = [
+                    value.strip().lower()
+                    for value in actual_protocol
+                    if isinstance(value, str) and value.strip()
+                ]
+
+            if not actual_protocols:
+                actual_protocols = ["http"]
+
+            if not any(
+                actual == expected or expected == "socks" and actual.startswith("socks")
+                for actual in actual_protocols
+                for expected in protocols
+            ):
+                return False
+
         asn = self.filters.get("asn")
 
         if asn is not None and proxy.asn != asn:
@@ -1290,6 +1386,7 @@ class InProxy:
         min_latency: float | None = None,
         max_latency: float | None = None,
         google: bool | None = None,
+        protocol: str | list[str] | None = None,
     ) -> str | list[Proxy]:
         if not isinstance(count, int) or isinstance(count, bool):
             raise InvalidDataTypeException("Count must be an integer")
@@ -1300,6 +1397,8 @@ class InProxy:
         if min_latency is not None and max_latency is not None:
             if min_latency > max_latency:
                 raise InvalidDataTypeException("min_latency cannot exceed max_latency")
+
+        protocols = self._normalize_protocols(protocol)
 
         self.count = count
         self.output = {}
@@ -1317,6 +1416,7 @@ class InProxy:
             "timezone": timezone,
             "isp": isp,
             "organization": organization,
+            "protocol": protocols,
             "asn": asn,
             "anonymity": anonymity,
             "min_latency": min_latency,
