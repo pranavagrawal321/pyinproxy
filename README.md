@@ -144,6 +144,21 @@ print(proxy_data)
 
 Each dictionary includes the proxy fields and the formatted `proxy` URL.
 
+### Proxy Validation URL
+
+Each candidate proxy is checked with a request to `https://api.ipify.org?format=json` before it is
+returned. Pass `url` to `fetch` to use a different reachable HTTP(S) endpoint:
+
+```python
+from pyinproxy import InProxy
+
+proxy = InProxy()
+proxies = proxy.fetch(
+    count=10,
+    url="https://httpbin.org/ip",
+)
+```
+
 ## Using Proxies with Requests
 
 ```python
@@ -168,8 +183,8 @@ if proxy_url:
 
 ## Configuration
 
-You can configure concurrent source workers, the timeout used for source requests, and how long
-recently collected proxy URLs are skipped:
+You can configure concurrent source workers, the timeout used for source requests and proxy checks,
+and how long recently collected proxy URLs are skipped:
 
 ```python
 from pyinproxy import InProxy
@@ -186,7 +201,7 @@ proxies = proxy.fetch(count=10)
 | Parameter | Default | Description |
 |---|---:|---|
 | `source_workers` | `20` | Maximum number of concurrent source workers |
-| `source_timeout` | `3` | Timeout in seconds for source requests |
+| `source_timeout` | `3` | Timeout in seconds for source requests and proxy connectivity checks |
 | `proxy_cache_ttl` | `600` | Seconds to keep recently collected proxy URLs from being returned again by the same `InProxy` instance |
 
 Set `proxy_cache_ttl` to `0` or a negative value to disable recent-proxy filtering. The cache is in memory and is not shared between `InProxy` instances.
@@ -194,6 +209,7 @@ Set `proxy_cache_ttl` to `0` or a negative value to disable recent-proxy filteri
 ## Important Notes
 
 - Proxies are collected from public third-party sources.
+- Each candidate is checked through the proxy using `url` before it is returned. The default endpoint is `https://api.ipify.org?format=json`; unresponsive proxies and unsuccessful responses are skipped. The check uses `source_timeout` and may add time to `fetch`.
 - Proxy availability and response times can change at any moment.
 - Not every source provides complete proxy metadata.
 - A requested number of proxies is a target, not a guarantee. Results may contain fewer proxies than requested; a `count=1` request returns an empty list if none are found.

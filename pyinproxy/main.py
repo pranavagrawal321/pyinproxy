@@ -59,6 +59,7 @@ class InProxy:
         self._source_workers = source_workers
         self.source_timeout = source_timeout
         self.proxy_cache_ttl = proxy_cache_ttl
+        self._proxy_check_url = "https://api.ipify.org?format=json"
         self.output = {}
         self.output_count = 0
         self.set_lock = Lock()
@@ -93,6 +94,17 @@ class InProxy:
 
         with self.recent_proxies_lock:
             self.recent_proxies[proxy.proxy] = time.monotonic()
+
+    def _is_proxy_working(self, proxy):
+        try:
+            response = requests.get(
+                self._proxy_check_url,
+                proxies={"http": proxy.proxy, "https": proxy.proxy},
+                timeout=self.source_timeout,
+            )
+            return response.ok
+        except Exception:
+            return False
 
     def _normalize_sites(self, sites):
         if isinstance(sites, str):
@@ -967,6 +979,9 @@ class InProxy:
         if not self._matches_filters(proxy):
             return False
 
+        if not self._is_proxy_working(proxy):
+            return False
+
         with self.set_lock:
             if self.stop_event.is_set():
                 return False
@@ -1387,6 +1402,7 @@ class InProxy:
         max_latency: float | None = None,
         google: bool | None = None,
         protocol: str | list[str] | None = None,
+        url: str = "https://api.ipify.org?format=json",
     ) -> str | list[Proxy]:
         if not isinstance(count, int) or isinstance(count, bool):
             raise InvalidDataTypeException("Count must be an integer")
@@ -1404,6 +1420,7 @@ class InProxy:
         self.output = {}
         self.output_count = 0
         self.stop_event.clear()
+        self._proxy_check_url = url
 
         self.filters = {
             "country": country,
